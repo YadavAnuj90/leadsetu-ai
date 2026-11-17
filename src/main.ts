@@ -7,9 +7,9 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('Leadsetu AI Gateway Service')
+    .setTitle('SetuAI Gateway Service')
     .setDescription(
-      'Internal AI microservice for Leadsetu CRM — Gemini/OpenAI/Claude routing, tenant RAG, RBAC/Approval/Budget policies, and the 3 Indian B2B CRM AI Pillars.',
+      'Internal SetuAI microservice for Leadsetu CRM — neural model routing, tenant RAG, RBAC/Approval/Budget policies, and the 3 Indian B2B CRM AI Pillars.',
     )
     .setVersion('0.1.0')
     .build();
