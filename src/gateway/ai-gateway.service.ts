@@ -188,6 +188,7 @@ export class AiGatewayService {
         });
         resultText = qa.generation.text;
         sources = qa.sources;
+        structured = { proposedActions: qa.proposedActions };
         model = qa.generation.model;
         provider = qa.generation.provider;
         promptTokens = qa.generation.promptTokens;

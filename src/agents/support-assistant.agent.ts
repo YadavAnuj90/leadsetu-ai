@@ -12,6 +12,8 @@ export class SupportAssistantAgent {
     preferred?: AIProviderId,
   ): Promise<GenerateResult> {
     const messages = Array.isArray(context.messages) ? context.messages : [];
+    const buyerName = String(context.buyerName || context.contactName || 'Buyer');
+    const company = String(context.company || '').trim();
     const transcript =
       typeof context.transcript === 'string'
         ? context.transcript
@@ -19,30 +21,32 @@ export class SupportAssistantAgent {
             .map((m) =>
               typeof m === 'string'
                 ? m
-                : `${(m as { sender?: string }).sender || 'Buyer'}: ${(m as { content?: string; text?: string }).content || (m as { text?: string }).text || ''}`,
+                : `${(m as { sender?: string; senderName?: string }).sender || (m as { senderName?: string }).senderName || 'Buyer'}: ${(m as { content?: string; text?: string }).content || (m as { text?: string }).text || ''}`,
             )
             .join('\n');
 
     return this.router.generateWithFallback(
       {
         systemPrompt:
-          'Summarize this customer WhatsApp/SLA conversation into 2 crisp bullet points: (1) Buyer ask / issue, (2) Pending commitment or SLA action.',
-        userPrompt: transcript || JSON.stringify(context),
+          'Summarize this Indian B2B customer WhatsApp conversation in 2 crisp sentences: (1) What the buyer wants / latest message status, (2) Immediate next commercial/SLA action.',
+        userPrompt: transcript
+          ? `Buyer: ${buyerName}${company ? ` (${company})` : ''}\n${transcript}`
+          : JSON.stringify(context),
         maxTokens: 250,
       },
       preferred,
       () => {
-        const snippet = transcript.replace(/\s+/g, ' ').trim().slice(0, 180);
-        const hasGstOrInvoice = /gst|invoice|bill|rate|moq|dispatch|payment/i.test(
+        const snippet = transcript.replace(/\s+/g, ' ').trim().slice(0, 160);
+        const hasCommercial = /gst|invoice|bill|rate|moq|dispatch|payment|quote|price/i.test(
           transcript,
         );
         return snippet
-          ? `Buyer conversation highlights: "${snippet}${transcript.length > 180 ? '...' : ''}". ${
-              hasGstOrInvoice
-                ? 'Commercial GST/dispatch terms discussed — confirm delivery date and invoice follow-up.'
-                : 'Follow up with clear ETA and next-step confirmation.'
+          ? `${buyerName}${company ? ` (${company})` : ''}: "${snippet}${transcript.length > 160 ? '...' : ''}" — ${
+              hasCommercial
+                ? 'Commercial pricing/GST/dispatch terms active; confirm quote & delivery SLA.'
+                : 'Reply promptly on WhatsApp to qualify MOQ & next steps.'
             }`
-          : 'No conversation transcript supplied — review recent WhatsApp messages before replying.';
+          : `Thread open with ${buyerName}${company ? ` (${company})` : ''} — send an introductory WhatsApp message to qualify requirement.`;
       },
     );
   }
