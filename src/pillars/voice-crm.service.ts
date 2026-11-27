@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { OpenAiProvider } from '../providers/openai.provider';
 import { ProviderRouterService } from '../providers/provider-router.service';
 import type { GenerateResult } from '../providers/provider.types';
 import type {
@@ -7,11 +8,18 @@ import type {
   CallAuditResult,
   VoiceToCrmInput,
   VoiceToCrmResult,
+  WhatsappCallPostprocessInput,
+  WhatsappCallPostprocessResult,
 } from '../types/contracts';
 
 @Injectable()
 export class VoiceCrmService {
-  constructor(private readonly router: ProviderRouterService) {}
+  private readonly logger = new Logger(VoiceCrmService.name);
+
+  constructor(
+    private readonly router: ProviderRouterService,
+    @Optional() private readonly openAiProvider?: OpenAiProvider,
+  ) {}
 
   async extractVoiceToCrm(
     input: VoiceToCrmInput,
@@ -316,6 +324,166 @@ export class VoiceCrmService {
       complianceFlags,
       coachingTip,
     };
+  }
+
+  /**
+   * Post-call Whisper Hinglish STT + 3-bullet AI Summary & BANT extraction for WhatsApp calls.
+   */
+  async processWhatsappCall(
+    input: WhatsappCallPostprocessInput,
+    preferred?: AIProviderId,
+  ): Promise<{
+    generation: GenerateResult;
+    result: WhatsappCallPostprocessResult;
+  }> {
+    let transcript = String(input.transcript || '').trim();
+    let sttProvider: WhatsappCallPostprocessResult['sttProvider'] = transcript
+      ? 'provided-transcript'
+      : 'fallback';
+
+    if (
+      !transcript &&
+      (input.recordingUrl || input.audioDataUrl) &&
+      this.openAiProvider?.isConfigured()
+    ) {
+      try {
+        const stt = await this.openAiProvider.transcribeAudio({
+          audioUrl: input.recordingUrl,
+          audioDataUrl: input.audioDataUrl,
+        });
+        if (stt.text) {
+          transcript = stt.text;
+          sttProvider = 'openai-whisper';
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Whisper transcription failed, falling back gracefully: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    if (!transcript) {
+      const who = input.buyerName || input.company || 'Buyer';
+      const dur = Math.max(0, Number(input.durationSeconds || 0));
+      transcript = `[${input.direction === 'inbound' ? 'Inbound' : 'Outbound'} WhatsApp call with ${who}, duration ${dur}s${
+        input.recordingUrl ? ' — audio captured on Cloudinary' : ''
+      }. Configure OPENAI_API_KEY in leadsetu-ai to enable live Whisper Hinglish speech-to-text.]`;
+      sttProvider = 'fallback';
+    }
+
+    const baseVoice = this.computeDeterministicVoiceExtraction({
+      transcript,
+      repName: input.agentName,
+      leadOrDealerName: input.buyerName || input.company,
+    });
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const tomorrowIso = new Date(Date.now() + 86400000)
+      .toISOString()
+      .slice(0, 10);
+
+    const deterministicFallback: WhatsappCallPostprocessResult = {
+      transcript,
+      sttProvider,
+      languageDetected: baseVoice.languageDetected,
+      summaryBullets: [
+        `${input.direction === 'inbound' ? 'Inbound' : 'Outbound'} WhatsApp call (${Math.max(
+          0,
+          Number(input.durationSeconds || 0),
+        )}s) with ${input.buyerName || input.company || 'buyer'} (${baseVoice.languageDetected} conversation).`,
+        baseVoice.leadUpdate.quotedValueInr || baseVoice.leadUpdate.moqUnits
+          ? `Discussed ${
+              baseVoice.leadUpdate.moqUnits
+                ? `${baseVoice.leadUpdate.moqUnits} units`
+                : 'B2B requirement'
+            }${
+              baseVoice.leadUpdate.quotedValueInr
+                ? ` around ₹${baseVoice.leadUpdate.quotedValueInr.toLocaleString('en-IN')}`
+                : ''
+            }${baseVoice.leadUpdate.gstIncluded ? ' (18% GST discussed)' : ''}.`
+          : baseVoice.summary,
+        `Next action: ${baseVoice.nextTask.title} (${baseVoice.nextTask.dueHint}).`,
+      ],
+      aiSummary: '',
+      bantUpdates: {
+        budget: baseVoice.leadUpdate.quotedValueInr
+          ? `₹${baseVoice.leadUpdate.quotedValueInr.toLocaleString('en-IN')}`
+          : null,
+        authority: input.buyerName || null,
+        need:
+          baseVoice.leadUpdate.productInterest &&
+          baseVoice.leadUpdate.productInterest.length > 0
+            ? baseVoice.leadUpdate.productInterest.join(', ')
+            : baseVoice.leadUpdate.moqUnits
+              ? `${baseVoice.leadUpdate.moqUnits} units inquiry`
+              : null,
+        timeline: baseVoice.nextTask.dueHint || null,
+        nextFollowUpDate:
+          /\b(tomorrow|kal)\b/i.test(transcript) ? tomorrowIso : null,
+        sentiment: baseVoice.sentiment,
+        objections: baseVoice.objections,
+        commitments: baseVoice.commitments,
+      },
+    };
+    deterministicFallback.aiSummary = deterministicFallback.summaryBullets
+      .map((b) => `• ${b}`)
+      .join('\n');
+
+    const generation = await this.router.generateWithFallback(
+      {
+        systemPrompt: `You are Leadsetu Post-Call Hinglish Sales Intelligence AI. Given a WhatsApp voice call transcript in Hinglish, Hindi, or English (reference today's date: ${todayIso}), produce:
+1) Clean English/Hinglish normalized transcript snippet if noisy,
+2) Exactly 3 concise bullet points summarizing the call (buyer intent, commercial/GST/MOQ numbers, agreed next step),
+3) Structured BANT fields & nextFollowUpDate (YYYY-MM-DD if determinable, else null).
+Return strict JSON matching {"languageDetected":"hinglish"|"hindi"|"english","summaryBullets":[string,string,string],"bantUpdates":{"budget":string|null,"authority":string|null,"need":string|null,"timeline":string|null,"nextFollowUpDate":string|null,"sentiment":"positive"|"neutral"|"cautious"|"negative","objections":string[],"commitments":string[]}}.`,
+        userPrompt: JSON.stringify({
+          transcript,
+          buyerName: input.buyerName,
+          company: input.company,
+          agentName: input.agentName,
+          direction: input.direction,
+          durationSeconds: input.durationSeconds,
+        }),
+        jsonMode: true,
+        maxTokens: 520,
+      },
+      preferred,
+      () => JSON.stringify(deterministicFallback),
+    );
+
+    const parsed = this.tryParseJson<Partial<WhatsappCallPostprocessResult>>(
+      generation.text,
+    );
+    const bullets =
+      Array.isArray(parsed?.summaryBullets) && parsed.summaryBullets.length > 0
+        ? parsed.summaryBullets
+            .map((b) => String(b || '').replace(/^[•\-*]\s*/, '').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+        : deterministicFallback.summaryBullets;
+
+    const merged: WhatsappCallPostprocessResult = {
+      transcript,
+      sttProvider,
+      languageDetected:
+        parsed?.languageDetected || deterministicFallback.languageDetected,
+      summaryBullets: bullets,
+      aiSummary: bullets.map((b) => `• ${b}`).join('\n'),
+      bantUpdates: {
+        ...deterministicFallback.bantUpdates,
+        ...(parsed?.bantUpdates || {}),
+        objections: Array.isArray(parsed?.bantUpdates?.objections)
+          ? parsed.bantUpdates.objections
+          : deterministicFallback.bantUpdates.objections,
+        commitments: Array.isArray(parsed?.bantUpdates?.commitments)
+          ? parsed.bantUpdates.commitments
+          : deterministicFallback.bantUpdates.commitments,
+      },
+    };
+
+    return { generation, result: merged };
   }
 
   private tryParseJson<T>(raw: string): T | null {

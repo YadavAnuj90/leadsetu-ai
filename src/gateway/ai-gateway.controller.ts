@@ -92,24 +92,44 @@ export class AiGatewayController {
   voiceCrm(
     @Body()
     body: Omit<AIRequest, 'task'> & {
-      mode?: 'extract' | 'audit';
+      mode?: 'extract' | 'audit' | 'whatsapp_call';
     },
   ) {
     const task =
-      body.mode === 'audit' ? 'call_audit_score' : 'voice_to_crm_extract';
+      body.mode === 'audit'
+        ? 'call_audit_score'
+        : body.mode === 'whatsapp_call'
+          ? 'whatsapp_call_postprocess'
+          : 'voice_to_crm_extract';
     return this.gateway.executeTask({ ...body, task });
   }
 
+  @Post('pillars/whatsapp-call-postprocess')
+  @ApiOperation({
+    summary:
+      'Transcribe WhatsApp call audio (Whisper Hinglish STT) and generate 3-bullet summary + BANT extraction',
+  })
+  whatsappCallPostprocess(@Body() body: Omit<AIRequest, 'task'>) {
+    return this.gateway.executeTask({
+      ...body,
+      task: 'whatsapp_call_postprocess',
+    });
+  }
+
   @Post('pillars/dealer-desk')
-  @ApiOperation({ summary: 'Pillar 3: WhatsApp Dealer RFQ Parser & Field Beat Route Planner' })
+  @ApiOperation({ summary: 'Pillar 3: WhatsApp Dealer RFQ Parser, Voice-Note-to-Quote & Field Beat Route Planner' })
   dealerDesk(
     @Body()
     body: Omit<AIRequest, 'task'> & {
-      mode?: 'rfq' | 'beat_plan';
+      mode?: 'rfq' | 'beat_plan' | 'voice_rfq';
     },
   ) {
     const task =
-      body.mode === 'beat_plan' ? 'beat_route_plan' : 'dealer_rfq_parse';
+      body.mode === 'beat_plan'
+        ? 'beat_route_plan'
+        : body.mode === 'voice_rfq'
+          ? 'voice_note_rfq_quote'
+          : 'dealer_rfq_parse';
     return this.gateway.executeTask({ ...body, task });
   }
 

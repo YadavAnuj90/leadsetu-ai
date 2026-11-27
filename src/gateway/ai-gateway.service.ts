@@ -9,7 +9,9 @@ import type {
   CreditRiskInput,
   DealerRfqInput,
   UdhaarReminderInput,
+  VoiceNoteRfqQuoteInput,
   VoiceToCrmInput,
+  WhatsappCallPostprocessInput,
 } from '../types/contracts';
 import { BudgetPolicy } from '../policies/budget.policy';
 import { PermissionPolicy } from '../policies/permission.policy';
@@ -23,6 +25,7 @@ import { VoiceCrmService } from '../pillars/voice-crm.service';
 import { DealerDeskService } from '../pillars/dealer-desk.service';
 import { RetrievalService, type KnowledgeChunk } from '../retrieval/retrieval.service';
 import { LeadTools } from '../tools/lead.tools';
+import { aiRuntimeKeysStorage } from '../providers/ai-runtime-keys.context';
 import { DealTools } from '../tools/deal.tools';
 import { TaskTools } from '../tools/task.tools';
 import { ConversationTools } from '../tools/conversation.tools';
@@ -76,6 +79,12 @@ export class AiGatewayService {
   }
 
   async executeTask(req: AIRequest): Promise<AIResponse> {
+    return aiRuntimeKeysStorage.run(req.providerKeys || {}, () =>
+      this.executeTaskWithRuntimeKeys(req),
+    );
+  }
+
+  private async executeTaskWithRuntimeKeys(req: AIRequest): Promise<AIResponse> {
     if (!req.tenantId || !req.userId || !req.task) {
       throw new BadRequestException('tenantId, userId, and task are required.');
     }
@@ -291,6 +300,20 @@ export class AiGatewayService {
         break;
       }
 
+      case 'whatsapp_call_postprocess': {
+        const res = await this.voiceCrm.processWhatsappCall(
+          ctx as unknown as WhatsappCallPostprocessInput,
+          req.preferredProvider,
+        );
+        resultText = res.result.aiSummary;
+        structured = res.result as unknown as Record<string, unknown>;
+        model = res.generation.model;
+        provider = res.generation.provider;
+        promptTokens = res.generation.promptTokens;
+        completionTokens = res.generation.completionTokens;
+        break;
+      }
+
       case 'dealer_rfq_parse': {
         const res = await this.dealerDesk.parseDealerRfq(
           ctx as unknown as DealerRfqInput,
@@ -307,6 +330,20 @@ export class AiGatewayService {
           ...res.result,
           ...(dealCall ? { proposedDealAction: dealCall } : {}),
         };
+        model = res.generation.model;
+        provider = res.generation.provider;
+        promptTokens = res.generation.promptTokens;
+        completionTokens = res.generation.completionTokens;
+        break;
+      }
+
+      case 'voice_note_rfq_quote': {
+        const res = await this.dealerDesk.parseVoiceNoteToQuote(
+          ctx as unknown as VoiceNoteRfqQuoteInput,
+          req.preferredProvider,
+        );
+        resultText = res.result.suggestedHinglishReply;
+        structured = res.result as unknown as Record<string, unknown>;
         model = res.generation.model;
         provider = res.generation.provider;
         promptTokens = res.generation.promptTokens;

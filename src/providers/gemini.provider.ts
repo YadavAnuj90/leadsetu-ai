@@ -1,6 +1,7 @@
 ﻿import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { getRuntimeProviderKey } from './ai-runtime-keys.context';
 import {
   EmbeddingResult,
   GenerateOptions,
@@ -31,12 +32,14 @@ const RETIRED_GEMINI_MODELS = new Set([
 export class GeminiProvider {
   private readonly logger = new Logger(GeminiProvider.name);
   private readonly client: GoogleGenerativeAI | null;
+  private readonly envApiKey: string;
+  private readonly dynamicClients = new Map<string, GoogleGenerativeAI>();
   private readonly defaultModel: string;
   private readonly embeddingModel: string;
 
   constructor(private readonly configService: ConfigService) {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
-    this.client = apiKey ? new GoogleGenerativeAI(apiKey) : null;
+    this.envApiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim() || '';
+    this.client = this.envApiKey ? new GoogleGenerativeAI(this.envApiKey) : null;
     const configuredModel = this.configService
       .get<string>('DEFAULT_SUMMARY_MODEL')
       ?.trim();
@@ -62,12 +65,26 @@ export class GeminiProvider {
     return Array.from(new Set([primary, ...GEMINI_MODEL_FALLBACKS]));
   }
 
+  private getClient(): GoogleGenerativeAI | null {
+    const runtimeKey = getRuntimeProviderKey('geminiApiKey');
+    if (runtimeKey && runtimeKey !== this.envApiKey) {
+      let cached = this.dynamicClients.get(runtimeKey);
+      if (!cached) {
+        cached = new GoogleGenerativeAI(runtimeKey);
+        this.dynamicClients.set(runtimeKey, cached);
+      }
+      return cached;
+    }
+    return this.client;
+  }
+
   isConfigured(): boolean {
-    return this.client !== null;
+    return this.getClient() !== null;
   }
 
   async generate(options: GenerateOptions): Promise<GenerateResult> {
-    if (!this.client) {
+    const client = this.getClient();
+    if (!client) {
       throw new Error('GEMINI_API_KEY is not configured.');
     }
     const candidates = this.getCandidateModels(options.model);
@@ -77,7 +94,7 @@ export class GeminiProvider {
       try {
         const supportsThinkingBudget =
           !modelName.includes('-lite') && !modelName.startsWith('gemma');
-        const model = this.client.getGenerativeModel({
+        const model = client.getGenerativeModel({
           model: modelName,
           systemInstruction: options.systemPrompt,
           generationConfig: {
@@ -124,11 +141,12 @@ export class GeminiProvider {
   }
 
   async embed(text: string): Promise<EmbeddingResult> {
-    if (!this.client) {
+    const client = this.getClient();
+    if (!client) {
       throw new Error('GEMINI_API_KEY is not configured.');
     }
     try {
-      const model = this.client.getGenerativeModel({
+      const model = client.getGenerativeModel({
         model: this.embeddingModel,
       });
       const res = await model.embedContent(text);
@@ -146,7 +164,8 @@ export class GeminiProvider {
   }
 
   async *streamGenerate(options: GenerateOptions): AsyncGenerator<string> {
-    if (!this.client) {
+    const client = this.getClient();
+    if (!client) {
       throw new Error('GEMINI_API_KEY is not configured.');
     }
     const candidates = this.getCandidateModels(options.model);
@@ -154,7 +173,7 @@ export class GeminiProvider {
 
     for (const modelName of candidates) {
       try {
-        const model = this.client.getGenerativeModel({
+        const model = client.getGenerativeModel({
           model: modelName,
           systemInstruction: options.systemPrompt,
         });

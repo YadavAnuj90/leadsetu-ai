@@ -13,6 +13,11 @@ export interface AIRequest {
   context: Record<string, unknown>;
   maxTokens?: number;
   preferredProvider?: AIProviderId;
+  providerKeys?: {
+    openaiApiKey?: string;
+    geminiApiKey?: string;
+    claudeApiKey?: string;
+  };
 }
 
 export type AIProviderId = 'gemini' | 'openai' | 'claude' | 'fallback';
@@ -29,7 +34,9 @@ export type AITask =
   | 'udhaar_reminder_draft'
   | 'voice_to_crm_extract'
   | 'call_audit_score'
+  | 'whatsapp_call_postprocess'
   | 'dealer_rfq_parse'
+  | 'voice_note_rfq_quote'
   | 'beat_route_plan';
 
 export interface AIResponse {
@@ -179,6 +186,35 @@ export interface CallAuditResult {
   coachingTip: string;
 }
 
+export interface WhatsappCallPostprocessInput {
+  recordingUrl?: string;
+  audioDataUrl?: string;
+  transcript?: string;
+  buyerName?: string;
+  company?: string;
+  agentName?: string;
+  direction?: 'inbound' | 'outbound';
+  durationSeconds?: number;
+}
+
+export interface WhatsappCallPostprocessResult {
+  transcript: string;
+  sttProvider: 'openai-whisper' | 'provided-transcript' | 'fallback';
+  languageDetected: 'hinglish' | 'hindi' | 'english';
+  summaryBullets: string[];
+  aiSummary: string;
+  bantUpdates: {
+    budget: string | null;
+    authority: string | null;
+    need: string | null;
+    timeline: string | null;
+    nextFollowUpDate: string | null;
+    sentiment: 'positive' | 'neutral' | 'cautious' | 'negative';
+    objections: string[];
+    commitments: string[];
+  };
+}
+
 // ── Pillar 3: WhatsApp Dealer Desk & Field Beats ──────
 
 export interface DealerRfqInput {
@@ -203,6 +239,51 @@ export interface DealerRfqResult {
   suggestedHinglishReply: string;
   suggestedEnglishReply: string;
   missingDetails: string[];
+}
+
+export interface CatalogProductHint {
+  id: string;
+  name: string;
+  sku?: string;
+  hsnSac?: string;
+  unitPrice: number;
+  gstRate?: number;
+  category?: string;
+  unit?: string;
+}
+
+export interface VoiceNoteRfqQuoteInput {
+  audioUrl?: string;
+  audioDataUrl?: string;
+  transcript?: string;
+  dealerName?: string;
+  dealerCity?: string;
+  companyName?: string;
+  catalogProducts?: CatalogProductHint[];
+}
+
+export interface MatchedQuoteLineItem {
+  itemText: string;
+  quantity: number;
+  unit: string;
+  matchedProductId?: string;
+  matchedSku?: string;
+  matchedName?: string;
+  hsnSac: string;
+  unitPrice: number;
+  gstRate: number;
+  lineTotal: number;
+  matchConfidence: 'exact' | 'fuzzy' | 'unmatched';
+}
+
+export interface VoiceNoteRfqQuoteResult extends DealerRfqResult {
+  transcript: string;
+  sttProvider: 'openai-whisper' | 'provided-transcript' | 'fallback';
+  languageDetected: 'hinglish' | 'hindi' | 'english';
+  matchedItems: MatchedQuoteLineItem[];
+  estimatedSubtotalInr: number;
+  estimatedGstInr: number;
+  estimatedGrandTotalInr: number;
 }
 
 export interface BeatStopInput {
